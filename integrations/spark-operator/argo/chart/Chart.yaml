@@ -1,0 +1,5 @@
+apiVersion: v2
+name: spark-rollout-demo
+description: Local two-version Spark Operator rollout with lease-based handoff
+version: 0.1.0
+kubeVersion: ">=1.30.0-0"

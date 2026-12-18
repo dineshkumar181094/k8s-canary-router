@@ -1,0 +1,271 @@
+diff --git a/cmd/operator/controller/start.go b/cmd/operator/controller/start.go
+index b01c801..898994c 100644
+--- a/cmd/operator/controller/start.go
++++ b/cmd/operator/controller/start.go
+@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
+ limitations under the License.
+ */
+ 
++// Modified to allow opt-in SparkApplication partitioning.
+ package controller
+ 
+ import (
+@@ -71,7 +72,9 @@ var (
+ )
+ 
+ var (
+-	namespaces []string
++	namespaces          []string
++	applicationSelector labels.Selector
++	applicationsOnly    bool
+ 
+ 	// Controller
+ 	controllerThreads        int
+@@ -122,6 +125,7 @@ var (
+ )
+ 
+ func NewStartCommand() *cobra.Command {
++	var selectorText string
+ 	var ingressTLSstring string
+ 	var ingressAnnotationsString string
+ 	var command = &cobra.Command{
+@@ -129,6 +133,11 @@ func NewStartCommand() *cobra.Command {
+ 		Short: "Start controller and webhook",
+ 		PreRunE: func(_ *cobra.Command, args []string) error {
+ 			development = viper.GetBool("development")
++			parsed, err := labels.Parse(selectorText)
++			if err != nil {
++				return fmt.Errorf("invalid --application-selector: %w", err)
++			}
++			applicationSelector = parsed
+ 
+ 			if ingressTLSstring != "" {
+ 				if err := json.Unmarshal([]byte(ingressTLSstring), &ingressTLS); err != nil {
+@@ -148,6 +157,8 @@ func NewStartCommand() *cobra.Command {
+ 		},
+ 	}
+ 
++	command.Flags().StringVar(&selectorText, "application-selector", "", "Label selector for SparkApplications and their pods. Empty matches all.")
++	command.Flags().BoolVar(&applicationsOnly, "applications-only", false, "Run only the SparkApplication controller.")
+ 	command.Flags().IntVar(&controllerThreads, "controller-threads", 10, "Number of worker threads used by the SparkApplication controller.")
+ 	command.Flags().StringSliceVar(&namespaces, "namespaces", []string{}, "The Kubernetes namespace to manage. Will manage custom resource objects of the managed CRD types for the whole cluster if unset or contains empty string.")
+ 	command.Flags().DurationVar(&cacheSyncTimeout, "cache-sync-timeout", 30*time.Second, "Informer cache sync timeout.")
+@@ -294,28 +305,30 @@ func start() {
+ 		os.Exit(1)
+ 	}
+ 
+-	// Setup controller for ScheduledSparkApplication.
+-	if err = scheduledsparkapplication.NewReconciler(
+-		mgr.GetScheme(),
+-		mgr.GetClient(),
+-		mgr.GetEventRecorderFor("scheduled-spark-application-controller"),
+-		clock.RealClock{},
+-		newScheduledSparkApplicationReconcilerOptions(),
+-	).SetupWithManager(mgr, newControllerOptions()); err != nil {
+-		logger.Error(err, "Failed to create controller", "controller", "ScheduledSparkApplication")
+-		os.Exit(1)
+-	}
++	if !applicationsOnly {
++		// Setup controller for ScheduledSparkApplication.
++		if err = scheduledsparkapplication.NewReconciler(
++			mgr.GetScheme(),
++			mgr.GetClient(),
++			mgr.GetEventRecorderFor("scheduled-spark-application-controller"),
++			clock.RealClock{},
++			newScheduledSparkApplicationReconcilerOptions(),
++		).SetupWithManager(mgr, newControllerOptions()); err != nil {
++			logger.Error(err, "Failed to create controller", "controller", "ScheduledSparkApplication")
++			os.Exit(1)
++		}
+ 
+-	// Setup controller for SparkConnect.
+-	if err = sparkconnect.NewReconciler(
+-		mgr,
+-		mgr.GetScheme(),
+-		mgr.GetClient(),
+-		mgr.GetEventRecorderFor("SparkConnect"),
+-		newSparkConnectReconcilerOptions(),
+-	).SetupWithManager(mgr, newControllerOptions()); err != nil {
+-		logger.Error(err, "Failed to create controller", "controller", "SparkConnect")
+-		os.Exit(1)
++		// Setup controller for SparkConnect.
++		if err = sparkconnect.NewReconciler(
++			mgr,
++			mgr.GetScheme(),
++			mgr.GetClient(),
++			mgr.GetEventRecorderFor("SparkConnect"),
++			newSparkConnectReconcilerOptions(),
++		).SetupWithManager(mgr, newControllerOptions()); err != nil {
++			logger.Error(err, "Failed to create controller", "controller", "SparkConnect")
++			os.Exit(1)
++		}
+ 	}
+ 
+ 	// +kubebuilder:scaffold:builder
+@@ -422,6 +435,7 @@ func newSparkApplicationReconcilerOptions() sparkapplication.Options {
+ 		sparkExecutorMetrics.Register()
+ 	}
+ 	options := sparkapplication.Options{
++		ApplicationSelector:          applicationSelector,
+ 		Namespaces:                   namespaces,
+ 		EnableUIService:              enableUIService,
+ 		IngressClassName:             ingressClassName,
+diff --git a/internal/controller/sparkapplication/controller.go b/internal/controller/sparkapplication/controller.go
+index a115c13..eebe59f 100644
+--- a/internal/controller/sparkapplication/controller.go
++++ b/internal/controller/sparkapplication/controller.go
+@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
+ limitations under the License.
+ */
+ 
++// Modified to filter application and pod events and recheck queued work.
+ package sparkapplication
+ 
+ import (
+@@ -30,6 +31,7 @@ import (
+ 	networkingv1 "k8s.io/api/networking/v1"
+ 	"k8s.io/apimachinery/pkg/api/errors"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/labels"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/client-go/tools/record"
+@@ -41,6 +43,7 @@ import (
+ 	"sigs.k8s.io/controller-runtime/pkg/client"
+ 	"sigs.k8s.io/controller-runtime/pkg/controller"
+ 	"sigs.k8s.io/controller-runtime/pkg/log"
++	"sigs.k8s.io/controller-runtime/pkg/predicate"
+ 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+ 
+ 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+@@ -55,6 +58,7 @@ import (
+ 
+ // Options defines the options of the controller.
+ type Options struct {
++	ApplicationSelector   labels.Selector
+ 	Namespaces            []string
+ 	EnableUIService       bool
+ 	IngressClassName      string
+@@ -240,19 +244,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
+ 	return ctrl.Result{}, nil
+ }
+ 
++// Check ownership before any filter that might write status, and after dequeue.
++func (r *Reconciler) matchesPartition(obj client.Object) bool {
++	sel := r.options.ApplicationSelector
++	return sel == nil || sel.Matches(labels.Set(obj.GetLabels()))
++}
++
+ // SetupWithManager sets up the controller with the Manager.
+ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, options controller.Options) error {
++	partition := predicate.NewPredicateFuncs(r.matchesPartition)
+ 	return ctrl.NewControllerManagedBy(mgr).
+ 		Named("spark-application-controller").
+ 		Watches(
+ 			&corev1.Pod{},
+ 			NewSparkPodEventHandler(mgr.GetClient(), r.options.SparkExecutorMetrics),
+-			builder.WithPredicates(newSparkPodEventFilter(r.options.Namespaces)),
++			builder.WithPredicates(partition, newSparkPodEventFilter(r.options.Namespaces)),
+ 		).
+ 		Watches(
+ 			&v1beta2.SparkApplication{},
+ 			NewSparkApplicationEventHandler(r.options.SparkApplicationMetrics),
+-			builder.WithPredicates(
++			builder.WithPredicates(partition,
+ 				NewSparkApplicationEventFilter(
+ 					mgr.GetClient(),
+ 					mgr.GetEventRecorderFor("spark-application-event-handler"),
+@@ -870,6 +881,10 @@ func (r *Reconciler) getSparkApplication(ctx context.Context, key types.Namespac
+ 	if err := r.client.Get(ctx, key, app); err != nil {
+ 		return nil, err
+ 	}
++	if !r.matchesPartition(app) {
++		// Treat another partition's object as outside this controller's scope.
++		return nil, errors.NewNotFound(v1beta2.Resource("sparkapplications"), key.Name)
++	}
+ 	return app, nil
+ }
+ 
+diff --git a/internal/controller/sparkapplication/partition_test.go b/internal/controller/sparkapplication/partition_test.go
+new file mode 100644
+index 0000000..3b70590
+--- /dev/null
++++ b/internal/controller/sparkapplication/partition_test.go
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package sparkapplication
++
++import (
++	"context"
++	"testing"
++
++	corev1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/labels"
++	"k8s.io/apimachinery/pkg/runtime"
++	ctrl "sigs.k8s.io/controller-runtime"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++	"sigs.k8s.io/controller-runtime/pkg/client/fake"
++
++	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
++)
++
++func partitionSelector(t *testing.T, text string) labels.Selector {
++	t.Helper()
++	selector, err := labels.Parse(text)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return selector
++}
++
++func TestApplicationPartition(t *testing.T) {
++	for _, tc := range []struct {
++		selector                         string
++		unlabeled, stable, canary, other bool
++	}{
++		{"", true, true, true, true},
++		{"canary-candidate!=true", true, true, false, true},
++		{"canary-candidate=true", false, false, true, false},
++	} {
++		t.Run(tc.selector, func(t *testing.T) {
++			r := &Reconciler{}
++			if tc.selector != "" {
++				r.options.ApplicationSelector = partitionSelector(t, tc.selector)
++			}
++			for val, want := range map[string]bool{"": tc.unlabeled, "false": tc.stable, "true": tc.canary, "other": tc.other} {
++				meta := metav1.ObjectMeta{Name: "work"}
++				if val != "" {
++					meta.Labels = map[string]string{"canary-candidate": val}
++				}
++				for _, obj := range []client.Object{&v1beta2.SparkApplication{ObjectMeta: meta}, &corev1.Pod{ObjectMeta: meta}} {
++					if got := r.matchesPartition(obj); got != want {
++						t.Errorf("%T with label %q: got %v, want %v", obj, val, got, want)
++					}
++				}
++			}
++		})
++	}
++}
++
++func TestApplicationPartitionSkipsForeignQueuedWork(t *testing.T) {
++	scheme := runtime.NewScheme()
++	if err := v1beta2.AddToScheme(scheme); err != nil {
++		t.Fatal(err)
++	}
++	app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "jobs", Name: "work", Labels: map[string]string{"lane": "green"}}}
++	r := &Reconciler{
++		client:  fake.NewClientBuilder().WithScheme(scheme).WithObjects(app).Build(),
++		options: Options{ApplicationSelector: partitionSelector(t, "lane=blue")},
++	}
++	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
++	result, err := r.Reconcile(context.Background(), req)
++	if err != nil || !result.IsZero() {
++		t.Fatalf("foreign work requeued: %+v, %v", result, err)
++	}
++	r.options.ApplicationSelector = partitionSelector(t, "lane=green")
++	if _, err := r.getSparkApplication(context.Background(), req.NamespacedName); err != nil {
++		t.Fatal(err)
++	}
++}

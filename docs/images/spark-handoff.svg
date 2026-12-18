@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="396" viewBox="0 0 1000 396" role="img" aria-labelledby="title desc">
+  <title id="title">The canary job during an Argo abort</title>
+  <desc id="desc">At a 50 percent pause, v2.5.0 handles the true label. Once the abort is observed, v2.4.0 serves admission and waits for the secondary lease. After takeover, v2.4.0 reconciles the same job. Its label, driver and submission ID stay the same.</desc>
+  <rect width="1000" height="396" rx="14" fill="#f6f8fc"/>
+  <g font-family="system-ui, sans-serif" fill="#162d45">
+    <text x="28" y="39" font-size="22" font-weight="700">One running job across a rollback</text>
+    <text x="28" y="67" font-size="16" fill="#43576e">canary-job keeps its canary-candidate=true label throughout the handoff.</text>
+    <path d="M255 106H854" stroke="#a1afc0" stroke-width="2"/>
+    <g stroke="#f6f8fc" stroke-width="4">
+      <circle cx="338" cy="106" r="9" fill="#6942a3"/>
+      <circle cx="590" cy="106" r="9" fill="#9a5d0a"/>
+      <circle cx="850" cy="106" r="9" fill="#096954"/>
+    </g>
+    <g font-size="17" font-weight="650" text-anchor="middle">
+      <text x="338" y="140">Paused at 50%</text>
+      <text x="590" y="140">Abort observed</text>
+      <text x="850" y="140">Takeover complete</text>
+    </g>
+    <g font-size="17" font-weight="600">
+      <text x="28" y="186">Webhook for true</text>
+      <text x="28" y="247">Secondary controller</text>
+      <text x="28" y="310">Spark driver</text>
+    </g>
+    <rect x="218" y="156" width="240" height="48" rx="8" fill="#e9e1f7"/>
+    <rect x="218" y="217" width="240" height="48" rx="8" fill="#e9e1f7"/>
+    <rect x="470" y="156" width="502" height="48" rx="8" fill="#d5f1e8"/>
+    <rect x="470" y="217" width="240" height="48" rx="8" fill="#fcebcf"/>
+    <rect x="722" y="217" width="250" height="48" rx="8" fill="#d5f1e8"/>
+    <rect x="218" y="278" width="754" height="50" rx="8" fill="#1c425f"/>
+    <g font-size="17" text-anchor="middle" font-weight="600">
+      <text x="338" y="186" fill="#512d82">v2.5.0</text>
+      <text x="338" y="247" fill="#512d82">v2.5.0</text>
+      <text x="721" y="186" fill="#085845">v2.4.0</text>
+      <text x="590" y="247" fill="#784207">Waiting for lease</text>
+      <text x="847" y="247" fill="#085845">v2.4.0</text>
+      <text x="595" y="310" fill="#ffffff">Same driver UID and submission ID · One submission</text>
+    </g>
+    <text x="28" y="368" font-size="16" fill="#43576e">The stable webhook can admit an executor while the controller election is still in progress.</text>
+  </g>
+</svg>

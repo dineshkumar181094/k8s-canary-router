@@ -1,0 +1,10 @@
+# Helm values. The Rollout must already exist in the specified namespace.
+provider: argo
+argo:
+  name: spark-operator
+  namespace: spark-system
+webhook:
+  targets:
+    - group: sparkoperator.k8s.io
+      version: v1beta2
+      resource: sparkapplications

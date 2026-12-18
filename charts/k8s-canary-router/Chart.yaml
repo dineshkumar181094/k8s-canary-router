@@ -1,0 +1,7 @@
+apiVersion: v2
+name: k8s-canary-router
+description: Assign Kubernetes objects to stable or canary on creation
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"

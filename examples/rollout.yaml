@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: sample
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sample
+  template:
+    metadata:
+      labels:
+        app: sample
+      annotations:
+        demo-revision: "1"
+    spec:
+      containers:
+        - name: hold
+          image: registry.k8s.io/pause:3.10
+          imagePullPolicy: IfNotPresent
+  strategy:
+    canary:
+      steps:
+        - setWeight: 50
+        - pause: {}

@@ -1,0 +1,11 @@
+provider: fixed
+weight: 50
+replicaCount: 1
+image:
+  pullPolicy: Never
+webhook:
+  failurePolicy: Fail
+  targets:
+    - group: sparkoperator.k8s.io
+      version: v1beta2
+      resource: sparkapplications

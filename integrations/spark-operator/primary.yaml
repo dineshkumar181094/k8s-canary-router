@@ -1,0 +1,18 @@
+fullnameOverride: primary
+image:
+  registry: docker.io
+  repository: k8s-canary-router/spark-operator
+  tag: 2.5.0-preview
+  pullPolicy: Never
+controller:
+  applicationSelector: "canary-candidate!=true"
+  labels:
+    track: stable
+  leaderElection:
+    enable: true
+spark:
+  jobNamespaces: [jobs]
+  serviceAccount:
+    name: spark-runner
+webhook:
+  enable: true

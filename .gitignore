@@ -1,0 +1,12 @@
+/bin/
+/dist/
+/router
+*.out
+*.test
+*.pem
+*.key
+*.crt
+.env
+.DS_Store
+.idea/
+.vscode/

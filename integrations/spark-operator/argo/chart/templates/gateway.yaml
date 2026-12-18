@@ -1,0 +1,119 @@
+{{- $frontCA := genCA "gateway-ca" 30 -}}
+{{- $front := genSignedCert "gateway" nil (list "gateway.operators.svc") 30 $frontCA -}}
+{{- $backCA := genCA "operator-ca" 30 -}}
+{{- $back := genSignedCert "spark-webhook" nil (list "spark-webhook.operators.svc") 30 $backCA -}}
+apiVersion: v1
+kind: Secret
+metadata: {name: spark-backend}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $backCA.Cert | b64enc }}
+  tls.crt: {{ $back.Cert | b64enc }}
+  tls.key: {{ $back.Key | b64enc }}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: gateway}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $backCA.Cert | b64enc }}
+  tls.crt: {{ $front.Cert | b64enc }}
+  tls.key: {{ $front.Key | b64enc }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gateway}
+spec:
+  selector: {app: gateway}
+  ports:
+    - {port: 443, targetPort: 8443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: gateway}
+  template:
+    metadata:
+      labels: {app: gateway}
+    spec:
+      serviceAccountName: gateway
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 185
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: gateway
+          image: k8s-canary-router/bridge:dev
+          imagePullPolicy: Never
+          args: ["gateway"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          ports:
+            - {name: https, containerPort: 8443}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8443, scheme: HTTPS}
+            periodSeconds: 1
+      volumes:
+        - name: tls
+          secret: {secretName: gateway, defaultMode: 0440}
+{{- range $kind := list "Mutating" "Validating" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: {{ $kind }}WebhookConfiguration
+metadata: {name: spark-demo}
+webhooks:
+  - name: {{ lower $kind }}.spark-demo.local
+    admissionReviewVersions: ["v1"]
+    failurePolicy: Fail
+    sideEffects: None
+    timeoutSeconds: 10
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jobs
+        canary-injection: enabled
+    clientConfig:
+      caBundle: {{ $frontCA.Cert | b64enc }}
+      service:
+        namespace: operators
+        name: gateway
+        path: {{ ternary "/mutate" "/validate" (eq $kind "Mutating") }}
+    rules:
+      - apiGroups: ["sparkoperator.k8s.io"]
+        apiVersions: ["v1beta2"]
+        operations: ["CREATE","UPDATE"]
+        resources: ["sparkapplications"]
+        scope: Namespaced
+  {{- if eq $kind "Mutating" }}
+  - name: pod.spark-demo.local
+    admissionReviewVersions: ["v1"]
+    failurePolicy: Fail
+    sideEffects: NoneOnDryRun
+    timeoutSeconds: 10
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: jobs
+        canary-injection: enabled
+    objectSelector:
+      matchLabels:
+        sparkoperator.k8s.io/launched-by-spark-operator: "true"
+    clientConfig:
+      caBundle: {{ $frontCA.Cert | b64enc }}
+      service:
+        namespace: operators
+        name: gateway
+        path: /pod
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+  {{- end }}
+{{- end }}

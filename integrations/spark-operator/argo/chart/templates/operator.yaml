@@ -1,0 +1,76 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: spark
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: spark-operator
+  strategy:
+    canary:
+      maxUnavailable: 0
+      maxSurge: 1
+      steps:
+        - setWeight: 50
+        - pause: {}
+  template:
+    metadata:
+      labels:
+        app: spark-operator
+    spec:
+      serviceAccountName: primary-controller
+      terminationGracePeriodSeconds: 25
+      securityContext:
+        runAsUser: 185
+        runAsGroup: 185
+        fsGroup: 185
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      {{- range $slot := list "primary" "secondary" }}
+        - name: {{ $slot }}
+          image: k8s-canary-router/rollout:2.4.0
+          imagePullPolicy: Never
+          args: [{{ $slot | quote }}]
+          env:
+            - name: POD_HASH
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['rollouts-pod-template-hash']
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+      {{- end }}
+        - name: webhook
+          image: k8s-canary-router/rollout:2.4.0
+          imagePullPolicy: Never
+          command: ["/usr/bin/spark-operator"]
+          args:
+            - webhook
+            - start
+            - --namespaces=jobs
+            - --leader-election=false
+            - --enable-cert-manager=true
+            - --webhook-secret-name=spark-backend
+            - --webhook-secret-namespace=operators
+            - --webhook-svc-name=spark-webhook
+            - --webhook-svc-namespace=operators
+            - --webhook-port=9443
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          lifecycle:
+            preStop:
+              sleep: {seconds: 4}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+            periodSeconds: 2
+          ports:
+            - {name: webhook, containerPort: 9443}
+          volumeMounts:
+            - {name: serving, mountPath: /etc/k8s-webhook-server/serving-certs}
+      volumes:
+        - name: serving
+          emptyDir: {medium: Memory}

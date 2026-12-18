@@ -1,0 +1,26 @@
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: sample
+  namespace: jobs
+spec:
+  type: Python
+  pythonVersion: "3"
+  mode: cluster
+  image: docker.io/library/spark:4.0.0
+  imagePullPolicy: IfNotPresent
+  sparkVersion: 4.0.0
+  mainApplicationFile: local:///opt/demo/job.py
+  restartPolicy:
+    type: Never
+  driver:
+    serviceAccount: spark-runner
+    cores: 1
+    memory: 512m
+    configMaps:
+      - name: demo-code
+        path: /opt/demo
+  executor:
+    instances: 1
+    cores: 1
+    memory: 512m
