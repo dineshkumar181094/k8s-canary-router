@@ -27,7 +27,18 @@ else
 fi
 controller="quay.io/argoproj/argo-rollouts:$version"
 docker image inspect "$controller" >/dev/null 2>&1 || docker pull "$controller"
-kind load docker-image --name "$cluster" "$controller"
+# kind imports all platforms in an archive. A multi-arch index can reference
+# layers Docker never pulled, so export just the local controller image.
+platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$controller")
+archive=$(mktemp "$work/argo-controller.XXXXXX")
+trap 'rm -f -- "$archive"' EXIT
+if docker image save --platform "$platform" -o "$archive" "$controller"; then
+  kind load image-archive --name "$cluster" "$archive"
+else
+  # Older Docker engines lack platform-specific exports.
+  echo "Could not export $platform separately, trying kind's default image loader" >&2
+  kind load docker-image --name "$cluster" "$controller"
+fi
 sed -E "s|image: quay.io/argoproj/argo-rollouts:.*|image: $controller|; s/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/" "$manifest" \
   | kubectl apply --server-side -n argo-rollouts -f - >/dev/null
 kubectl -n argo-rollouts rollout status deploy/argo-rollouts --timeout=120s
